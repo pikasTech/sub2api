@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
@@ -221,6 +222,34 @@ func TestAdaptiveProtocolRoutesDeepSeekResponsesToNativeResponses(t *testing.T) 
 	require.False(t, gjson.GetBytes(upstream.lastBody, "previous_response_id").Exists())
 	require.Equal(t, int64(32), gjson.GetBytes(upstream.lastBody, "max_output_tokens").Int())
 	require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
+}
+
+func TestNativeDeepSeekResponsesStripsReplayItemIDsBeforeForward(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"model":"deepseek-v4","input":[
+		{"type":"message","id":"msg_123","role":"user","content":"hello"},
+		{"type":"reasoning","id":"rs_123","summary":[]},
+		{"type":"function_call","id":"fc_123","call_id":"call_123","name":"lookup","arguments":"{}"},
+		{"type":"function_call_output","id":"fco_123","call_id":"call_123","output":"done"},
+		{"type":"item_reference","id":"remote_item"}
+	],"stream":false}`)
+	upstream := &httpUpstreamRecorder{err: errors.New("stop after capture")}
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+	account := adaptiveProtocolTestAccount(PlatformDeepseek, map[string]any{
+		APIProtocolChatCompletions: "http://chat.example",
+		APIProtocolResponses:       "http://responses.example",
+	})
+
+	_, err := svc.Forward(context.Background(), adaptiveProtocolTestContext("/v1/responses", body), account, body)
+
+	require.Error(t, err)
+	require.Equal(t, "http://responses.example/responses", upstream.lastReq.URL.String())
+	for i := 0; i < 4; i++ {
+		require.False(t, gjson.GetBytes(upstream.lastBody, "input."+strconv.Itoa(i)+".id").Exists())
+	}
+	require.Equal(t, "call_123", gjson.GetBytes(upstream.lastBody, "input.2.call_id").String())
+	require.Equal(t, "call_123", gjson.GetBytes(upstream.lastBody, "input.3.call_id").String())
+	require.Equal(t, "remote_item", gjson.GetBytes(upstream.lastBody, "input.4.id").String())
 }
 
 func TestFixedCNChatProtocolOverridesStaleResponsesMode(t *testing.T) {
