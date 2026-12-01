@@ -45,6 +45,34 @@ func TestOpenAIResponsesInputItemIDPrefixUsesObservedOutputContracts(t *testing.
 	}
 }
 
+func TestStripNativeDeepSeekResponsesInputItemIDs(t *testing.T) {
+	body := []byte(`{"input":[
+		{"type":"message","id":"msg_123","role":"user","content":"hello"},
+		{"type":"reasoning","id":"rs_123","summary":[]},
+		{"type":"function_call","id":"fc_123","call_id":"call_123","name":"lookup","arguments":"{}"},
+		{"type":"function_call_output","id":"fco_123","call_id":"call_123","output":"done"},
+		{"type":"item_reference","id":"remote_item"}
+	]}`)
+
+	sanitized, changed, err := stripNativeDeepSeekResponsesInputItemIDs(body)
+
+	require.NoError(t, err)
+	require.True(t, changed)
+	items := gjson.GetBytes(sanitized, "input").Array()
+	require.Len(t, items, 5)
+	for index := 0; index < 4; index++ {
+		require.False(t, items[index].Get("id").Exists(), "input.%d.id must not reach DeepSeek", index)
+	}
+	require.Equal(t, "call_123", items[2].Get("call_id").String())
+	require.Equal(t, "call_123", items[3].Get("call_id").String())
+	require.Equal(t, "remote_item", items[4].Get("id").String(), "item_reference identity is the reference itself")
+
+	second, changedAgain, err := stripNativeDeepSeekResponsesInputItemIDs(sanitized)
+	require.NoError(t, err)
+	require.False(t, changedAgain)
+	require.Equal(t, sanitized, second)
+}
+
 func TestSanitizeOpenAIResponsesInputItemIDsDoesNotCascadeAcrossIDNamespaces(t *testing.T) {
 	body := []byte(`{"input":[
 		{"type":"function_call","id":"item_bad_call","call_id":"call_valid","name":"lookup","arguments":"{}"},
