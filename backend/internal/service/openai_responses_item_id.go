@@ -125,3 +125,47 @@ func sanitizeOpenAIResponsesInputItemIDs(body []byte) ([]byte, bool, error) {
 	}
 	return replaceOpenAIRawInput(body, input, rebuiltItems), true, nil
 }
+
+// DeepSeek's native Responses endpoint does not accept caller-supplied input
+// item IDs. Keep item_reference IDs because the reference itself has no other
+// identity, and keep call_id fields used to pair tool calls with their outputs.
+func stripNativeDeepSeekResponsesInputItemIDs(body []byte) ([]byte, bool, error) {
+	input := parseRawJSONView(body).Get("input")
+	if !input.IsArray() {
+		return body, false, nil
+	}
+
+	type inputItem struct {
+		raw     string
+		stripID bool
+	}
+
+	items := make([]inputItem, 0)
+	changed := false
+	input.ForEach(func(_, item gjson.Result) bool {
+		parsed := inputItem{raw: item.Raw}
+		if item.IsObject() && strings.TrimSpace(item.Get("type").String()) != "item_reference" {
+			parsed.stripID = item.Get("id").Type == gjson.String
+			changed = changed || parsed.stripID
+		}
+		items = append(items, parsed)
+		return true
+	})
+	if !changed {
+		return body, false, nil
+	}
+
+	rebuiltItems := make([]string, 0, len(items))
+	for index, item := range items {
+		if !item.stripID {
+			rebuiltItems = append(rebuiltItems, item.raw)
+			continue
+		}
+		itemBody, err := sjson.DeleteBytes([]byte(item.raw), "id")
+		if err != nil {
+			return nil, false, fmt.Errorf("delete DeepSeek input.%d.id: %w", index, err)
+		}
+		rebuiltItems = append(rebuiltItems, string(itemBody))
+	}
+	return replaceOpenAIRawInput(body, input, rebuiltItems), true, nil
+}
