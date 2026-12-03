@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 func TestProjectedDatabaseSourceMatchesNativeSource(t *testing.T) {
@@ -36,5 +38,40 @@ func TestProjectedDatabaseSourceMatchesNativeSource(t *testing.T) {
 	}
 	if _, err := readEnv(dir); err == nil {
 		t.Fatal("missing projected secret must fail")
+	}
+}
+
+func TestClaudeRouteRequiresAnthropicGroupWithoutActiveFallback(t *testing.T) {
+	fallback := int64(42)
+	for _, test := range []struct {
+		name    string
+		backend string
+		group   service.Group
+		allowed bool
+	}{
+		{"anthropic", "claude-code-sdk", service.Group{Status: service.StatusActive, Platform: service.PlatformAnthropic}, true},
+		{"wrong protocol", "claude-code-sdk", service.Group{Status: service.StatusActive, Platform: service.PlatformOpenAI}, false},
+		{"invalid request fallback", "claude-code-sdk", service.Group{Status: service.StatusActive, Platform: service.PlatformAnthropic, FallbackGroupIDOnInvalidRequest: &fallback}, false},
+		{"client restriction fallback", "claude-code-sdk", service.Group{Status: service.StatusActive, Platform: service.PlatformAnthropic, ClaudeCodeOnly: true, FallbackGroupID: &fallback}, false},
+		{"codex composite", "codex-app-server-stdio", service.Group{Status: service.StatusActive, Platform: service.PlatformComposite}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := routeGroupAllowed(test.backend, &test.group); got != test.allowed {
+				t.Fatalf("group allowed = %t, want %t", got, test.allowed)
+			}
+		})
+	}
+}
+
+func TestEmptyInjectionDoesNotUseDeploymentRoutes(t *testing.T) {
+	if _, err := injectedRoutes(nil); err == nil {
+		t.Fatal("empty injection must fail closed")
+	}
+	if _, err := injectedRoutes([]route{}); err == nil {
+		t.Fatal("empty route list must fail closed")
+	}
+	got, err := injectedRoutes([]route{{ID: "mixed", GroupID: 2}})
+	if err != nil || len(got) != 1 || got[0].ID != "mixed" {
+		t.Fatalf("explicit injection rejected: %#v %v", got, err)
 	}
 }

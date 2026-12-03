@@ -34,16 +34,16 @@ type route struct {
 	ID             string  `yaml:"id" json:"id"`
 	Label          string  `yaml:"label" json:"label"`
 	GroupID        int64   `yaml:"groupId" json:"groupId"`
+	BackendKind    string  `json:"backendKind,omitempty"`
 	RateMultiplier float64 `json:"rateMultiplier"`
 	KeyName        string  `json:"keyName,omitempty"`
 	KeyID          int64   `json:"keyId,omitempty"`
 	Key            string  `json:"apiKey,omitempty"`
 }
 type settings struct {
-	DatabaseSourceRef string  `yaml:"databaseSourceRef"`
-	DatabaseHost      string  `yaml:"databaseHost"`
-	GatewayURL        string  `yaml:"gatewayUrl"`
-	Routes            []route `yaml:"routes"`
+	DatabaseSourceRef string `yaml:"databaseSourceRef"`
+	DatabaseHost      string `yaml:"databaseHost"`
+	GatewayURL        string `yaml:"gatewayUrl"`
 }
 type input struct {
 	SubjectID string  `json:"subjectId"`
@@ -81,13 +81,10 @@ func run(path string, in io.Reader, out io.Writer) error {
 	if err = json.NewDecoder(io.LimitReader(in, 65536)).Decode(&request); err != nil {
 		return err
 	}
-	// The caller injects the authoritative route table. The YAML list is only a
-	// fallback for direct invocation, so adding a channel needs no redeploy.
-	routes := request.Routes
-	if len(routes) == 0 {
-		routes = cfg.Routes
-	}
-	if err = validateRoutes(routes); err != nil {
+	// Injected routes are the only route authority. Deployment YAML keeps
+	// connection settings only. An empty injection fails closed.
+	routes, err := injectedRoutes(request.Routes)
+	if err != nil {
 		return err
 	}
 	userID, err := strconv.ParseInt(request.SubjectID, 10, 64)
@@ -156,7 +153,7 @@ func run(path string, in io.Reader, out io.Writer) error {
 		}
 		// Composite groups route the requested model to a concrete provider
 		// (for example DeepSeek) without a second bridge code path.
-		if !routePlatformAllowed(g.Platform) || g.Status != service.StatusActive {
+		if !routeGroupAllowed(r.BackendKind, g) {
 			return errors.New("route unavailable")
 		}
 		r.RateMultiplier = g.RateMultiplier
@@ -208,6 +205,15 @@ func run(path string, in io.Reader, out io.Writer) error {
 
 var routeIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,63}$`)
 
+// injectedRoutes accepts only the caller-supplied table. YAML routes are not
+// a second authority and are never substituted.
+func injectedRoutes(routes []route) ([]route, error) {
+	if err := validateRoutes(routes); err != nil {
+		return nil, err
+	}
+	return routes, nil
+}
+
 // validateRoutes only checks shape and uniqueness. Which routes exist is owned
 // by the runtime route table, never by an enumeration in this adapter.
 func validateRoutes(routes []route) error {
@@ -226,12 +232,27 @@ func validateRoutes(routes []route) error {
 		if r.GroupID <= 0 {
 			return errors.New("invalid route group")
 		}
+		if r.BackendKind != "" && r.BackendKind != "codex-app-server-stdio" && r.BackendKind != "claude-code-sdk" {
+			return errors.New("invalid route backend")
+		}
 	}
 	return nil
 }
 
-func routePlatformAllowed(platform string) bool {
-	return platform == service.PlatformOpenAI || platform == service.PlatformComposite
+func routeGroupAllowed(backend string, group *service.Group) bool {
+	if group.Status != service.StatusActive {
+		return false
+	}
+	switch backend {
+	case "", "codex-app-server-stdio":
+		return group.Platform == service.PlatformOpenAI || group.Platform == service.PlatformComposite
+	case "claude-code-sdk":
+		return group.Platform == service.PlatformAnthropic &&
+			group.FallbackGroupIDOnInvalidRequest == nil &&
+			(!group.ClaudeCodeOnly || group.FallbackGroupID == nil)
+	default:
+		return false
+	}
 }
 
 func readEnv(path string) (map[string]string, error) {
